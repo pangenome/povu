@@ -18,7 +18,7 @@ CPMAddPackage(
 CPMAddPackage(
   NAME              fmt
   GITHUB_REPOSITORY fmtlib/fmt
-  GIT_TAG           e69e5f977d458f2650bb346dadf2ad30c5320281 # v10.2.1
+  GIT_TAG           40626af88bd7df9a5fb80be7b25ac85b122d6c21 # 11.2.0
   OPTIONS
   "CMAKE_POSITION_INDEPENDENT_CODE ON" # Ensure -fPIC is enabled
 )
