@@ -530,6 +530,19 @@ impl NativeGfa {
         // A bubble the reference passes more than once gets one record per pass: the first keeps the
         // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
         let mut passes = HashMap::<String, usize>::new();
+        // Each sample allele is read from the path stretch that the collinear matching (the one that
+        // found the sites) pairs with this site's reference steps, so every pass of a repeated bubble
+        // is genotyped from its own traversal
+        let reference_index = reference_step_index(&reference.steps);
+        let matched = self
+            .paths
+            .par_iter()
+            .map(|path| {
+                collinear_matches(&reference_index, &path.steps)
+                    .into_iter()
+                    .collect::<HashMap<usize, usize>>()
+            })
+            .collect::<Vec<_>>();
 
         for key in leaf_keys {
             let site = candidates.get(&key).expect("leaf key is from candidates");
@@ -547,7 +560,14 @@ impl NativeGfa {
                 let mut alleles = Vec::new();
                 for path_idx in &sample_paths[sample] {
                     let path = &self.paths[*path_idx];
-                    match allele_steps(path, start, end) {
+                    let pair = &matched[*path_idx];
+                    let allele = match (pair.get(&site.start_idx), pair.get(&site.end_idx)) {
+                        (Some(&from), Some(&to)) if from < to => {
+                            Some(path.steps[from + 1..to].to_vec())
+                        }
+                        _ => None,
+                    };
+                    match allele {
                         None => alleles.push(GenotypeAllele::Missing),
                         Some(steps) if steps == ref_internal => alleles.push(GenotypeAllele::Ref),
                         Some(steps) => {
@@ -1121,15 +1141,6 @@ fn parent_boundary_id(site: &SiteDraft, reference: &PathRecord) -> String {
         reference.steps[site.start_idx].token(),
         reference.steps[site.end_idx].token()
     )
-}
-
-fn allele_steps(path: &PathRecord, start: &Step, end: &Step) -> Option<Vec<Step>> {
-    let start_idx = path.steps.iter().position(|step| step == start)?;
-    let end_idx = path.steps[start_idx + 1..]
-        .iter()
-        .position(|step| step == end)
-        .map(|offset| start_idx + 1 + offset)?;
-    Some(path.steps[start_idx + 1..end_idx].to_vec())
 }
 
 fn ref_traversal_for_site(
