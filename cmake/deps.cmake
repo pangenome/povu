@@ -25,8 +25,9 @@ CPMAddPackage(
 
 CPMAddPackage(
   NAME              liteseq
-  GITHUB_REPOSITORY urbanslug/liteseq
-  GIT_TAG           3678c8b7d1c5e1bfaa9e3f07133e6e3f00567015
+  # fork with the const fix for glibc 2.43 (urbanslug/liteseq#1); back to urbanslug/liteseq once merged
+  GITHUB_REPOSITORY AndreaGuarracino/liteseq
+  GIT_TAG           7973985b5e987b598a0c58de9cd47c6d00efd113
   OPTIONS
   "LITESEQ_BUILD_EXAMPLE OFF"
   "LITESEQ_ENABLE_TESTING OFF"
