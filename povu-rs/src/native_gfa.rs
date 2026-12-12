@@ -527,6 +527,22 @@ impl NativeGfa {
         let candidates = self.candidate_sites(reference_idx);
         let leaf_keys = leaf_site_keys(&candidates);
         let mut calls = Vec::new();
+        // A bubble the reference passes more than once gets one record per pass: the first keeps the
+        // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
+        let mut passes = HashMap::<String, usize>::new();
+        // Each sample allele is read from the path stretch that the collinear matching (the one that
+        // found the sites) pairs with this site's reference steps, so every pass of a repeated bubble
+        // is genotyped from its own traversal
+        let reference_index = reference_step_index(&reference.steps);
+        let matched = self
+            .paths
+            .par_iter()
+            .map(|path| {
+                collinear_matches(&reference_index, &path.steps)
+                    .into_iter()
+                    .collect::<HashMap<usize, usize>>()
+            })
+            .collect::<Vec<_>>();
 
         for key in leaf_keys {
             let site = candidates.get(&key).expect("leaf key is from candidates");
@@ -544,7 +560,14 @@ impl NativeGfa {
                 let mut alleles = Vec::new();
                 for path_idx in &sample_paths[sample] {
                     let path = &self.paths[*path_idx];
-                    match allele_steps(path, start, end) {
+                    let pair = &matched[*path_idx];
+                    let allele = match (pair.get(&site.start_idx), pair.get(&site.end_idx)) {
+                        (Some(&from), Some(&to)) if from < to => {
+                            Some(path.steps[from + 1..to].to_vec())
+                        }
+                        _ => None,
+                    };
+                    match allele {
                         None => alleles.push(GenotypeAllele::Missing),
                         Some(steps) if steps == ref_internal => alleles.push(GenotypeAllele::Ref),
                         Some(steps) => {
@@ -562,34 +585,45 @@ impl NativeGfa {
                 continue;
             }
 
-            let mut alternates = Vec::new();
-            let mut variant_type = None;
             let mut alt_entries: Vec<_> = alt_steps.iter().collect();
             alt_entries.sort_by_key(|(_steps, (index, _count))| *index);
-            for (steps, (_index, count)) in alt_entries {
-                let alt = self.alternate_for_site(start, &ref_internal, steps, *count)?;
-                let alt_type = alt.variant_type();
-                if let Some(existing) = variant_type {
-                    if existing != alt_type {
-                        return Err(Error::unsupported(
-                            "native Rust VCF extraction does not yet emit mixed variant types at one site",
-                        ));
-                    }
-                } else {
-                    variant_type = Some(alt_type);
-                }
-                alternates.push(alt);
+            let mut alternates = Vec::new();
+            for (steps, (_index, count)) in &alt_entries {
+                alternates.push(self.alternate_for_site(start, &ref_internal, steps, *count)?);
             }
-
-            let variant_type = variant_type.expect("alt_steps is nonempty");
-            let ref_allele = self.ref_allele_for_site(start, &ref_internal, variant_type)?;
-            let ref_traversal = ref_traversal_for_site(start, &ref_internal, variant_type);
-            let pos = site_position(
-                site.start_idx,
-                &ref_internal,
-                &reference_positions,
-                variant_type,
-            );
+            let variant_type = alternates[0].variant_type();
+            let (alternates, variant_type, ref_allele, ref_traversal, pos) = if alternates
+                .iter()
+                .all(|alt| alt.variant_type() == variant_type)
+            {
+                let ref_allele = self.ref_allele_for_site(start, &ref_internal, variant_type)?;
+                let ref_traversal = ref_traversal_for_site(start, &ref_internal, variant_type);
+                let pos = site_position(
+                    site.start_idx,
+                    &ref_internal,
+                    &reference_positions,
+                    variant_type,
+                );
+                (alternates, variant_type, ref_allele, ref_traversal, pos)
+            } else {
+                // Mixed types (e.g. a SNV and a deletion of the same base): as vg deconstruct does, every
+                // allele is prefixed with the last base of the start node, so REF and ALTs share one anchor.
+                let start_sequence = self.step_sequence(start)?;
+                let anchor = &start_sequence[start_sequence.len() - 1..];
+                let ref_allele = format!("{anchor}{}", self.steps_sequence(&ref_internal)?);
+                let mut anchored = Vec::new();
+                for (steps, (_index, count)) in alt_entries {
+                    let alternate = format!("{anchor}{}", self.steps_sequence(steps)?);
+                    anchored.push(AlternateAllele::new(
+                        AlleleConstruction::substitution(ref_allele.clone(), alternate),
+                        traversal_with_anchor(start, steps),
+                        *count,
+                    ));
+                }
+                let pos = reference_positions[site.start_idx] + start_sequence.len() as u64 - 1;
+                let ref_traversal = traversal_with_anchor(start, &ref_internal);
+                (anchored, VariantType::Sub, ref_allele, ref_traversal, pos)
+            };
             let genotypes = samples
                 .iter()
                 .map(|sample| {
@@ -628,7 +662,14 @@ impl NativeGfa {
                 chrom: reference.name.clone(),
                 contig_order: 0,
                 pos,
-                id: boundary_id,
+                id: match passes
+                    .entry(boundary_id.clone())
+                    .and_modify(|n| *n += 1)
+                    .or_insert(1)
+                {
+                    1 => boundary_id,
+                    n => format!("{boundary_id}_{n}"),
+                },
                 ref_allele,
                 ref_traversal,
                 alternates,
@@ -1100,15 +1141,6 @@ fn parent_boundary_id(site: &SiteDraft, reference: &PathRecord) -> String {
         reference.steps[site.start_idx].token(),
         reference.steps[site.end_idx].token()
     )
-}
-
-fn allele_steps(path: &PathRecord, start: &Step, end: &Step) -> Option<Vec<Step>> {
-    let start_idx = path.steps.iter().position(|step| step == start)?;
-    let end_idx = path.steps[start_idx + 1..]
-        .iter()
-        .position(|step| step == end)
-        .map(|offset| start_idx + 1 + offset)?;
-    Some(path.steps[start_idx + 1..end_idx].to_vec())
 }
 
 fn ref_traversal_for_site(

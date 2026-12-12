@@ -2,6 +2,7 @@
 #define POVU_TYPES_PVST_HPP
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <stack>
 #include <string_view>

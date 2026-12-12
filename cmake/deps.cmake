@@ -18,15 +18,16 @@ CPMAddPackage(
 CPMAddPackage(
   NAME              fmt
   GITHUB_REPOSITORY fmtlib/fmt
-  GIT_TAG           e69e5f977d458f2650bb346dadf2ad30c5320281 # v10.2.1
+  GIT_TAG           40626af88bd7df9a5fb80be7b25ac85b122d6c21 # 11.2.0
   OPTIONS
   "CMAKE_POSITION_INDEPENDENT_CODE ON" # Ensure -fPIC is enabled
 )
 
 CPMAddPackage(
   NAME              liteseq
-  GITHUB_REPOSITORY urbanslug/liteseq
-  GIT_TAG           3678c8b7d1c5e1bfaa9e3f07133e6e3f00567015
+  # fork with the const fix for glibc 2.43 (urbanslug/liteseq#1); back to urbanslug/liteseq once merged
+  GITHUB_REPOSITORY AndreaGuarracino/liteseq
+  GIT_TAG           7973985b5e987b598a0c58de9cd47c6d00efd113
   OPTIONS
   "LITESEQ_BUILD_EXAMPLE OFF"
   "LITESEQ_ENABLE_TESTING OFF"
