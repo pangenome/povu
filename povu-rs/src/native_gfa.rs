@@ -525,7 +525,6 @@ impl NativeGfa {
         let reference = &self.paths[reference_idx];
         let reference_positions = self.reference_positions(reference)?;
         let candidates = self.candidate_sites(reference_idx);
-        let leaf_keys = leaf_site_keys(&candidates);
         let mut calls = Vec::new();
         // A bubble the reference passes more than once gets one record per pass: the first keeps the
         // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
@@ -544,14 +543,23 @@ impl NativeGfa {
             })
             .collect::<Vec<_>>();
 
-        for key in leaf_keys {
-            let site = candidates.get(&key).expect("leaf key is from candidates");
+        // Every site is written, enclosing ones too (as vg deconstruct -a does), so a sample that goes
+        // around a site through a larger bubble has its allele in the larger one. A site encloses
+        // another that it spans, a shared boundary node included: such a pair is parent and child,
+        // and a sample's event is not written in two unrelated records.
+        let encloses = |outer: &SiteDraft, inner: &SiteDraft| {
+            outer != inner && outer.start_idx <= inner.start_idx && inner.end_idx <= outer.end_idx
+        };
+        for site in candidates.values() {
             let ref_internal = reference.steps[site.start_idx + 1..site.end_idx].to_vec();
             let start = &reference.steps[site.start_idx];
             let end = &reference.steps[site.end_idx];
             let boundary_id = format!("{}{}", start.token(), end.token());
-            let parent_id = nearest_parent_id(&candidates, site, reference);
-            let level = nesting_level(&candidates, site) as u32;
+            let enclosing = candidates.values().filter(|other| encloses(other, site));
+            let level = enclosing.clone().count() as u32;
+            let parent_id = enclosing
+                .min_by_key(|other| (other.end_idx - other.start_idx, other.start_idx))
+                .map(|parent| parent_boundary_id(parent, reference));
 
             let mut alt_steps = BTreeMap::<Vec<Step>, (usize, u64)>::new();
             let mut sample_alleles = BTreeMap::<String, Vec<GenotypeAllele>>::new();

@@ -115,6 +115,7 @@ pub struct Info {
     pub tangled: bool,
     pub enclosing_site: Option<String>,
     pub level: Option<u32>,
+    pub parent_site: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +246,10 @@ impl VcfDocument {
         push_line(
             &mut out,
             "##INFO=<ID=LV,Number=1,Type=Integer,Description=\"Flubble nesting level\">",
+        );
+        push_line(
+            &mut out,
+            "##INFO=<ID=PS,Number=1,Type=String,Description=\"ID of the nearest enclosing flubble site\">",
         );
         push_line(
             &mut out,
@@ -420,6 +425,13 @@ impl VariantSource {
     fn enclosing_site(&self) -> Option<&str> {
         match self {
             VariantSource::Flubble { site_id, .. } => Some(site_id.as_str()),
+            VariantSource::Hairpin { .. } => None,
+        }
+    }
+
+    fn parent_site(&self) -> Option<&str> {
+        match self {
+            VariantSource::Flubble { parent_id, .. } => parent_id.as_deref(),
             VariantSource::Hairpin { .. } => None,
         }
     }
@@ -755,6 +767,7 @@ impl Record {
             tangled: call.tangled,
             enclosing_site: call.source.enclosing_site().map(str::to_string),
             level: call.source.level(),
+            parent_site: call.source.parent_site().map(str::to_string),
         };
 
         Ok(Self {
@@ -828,6 +841,9 @@ impl Info {
         }
         if let Some(level) = self.level {
             fields.push(format!("LV={}", level));
+        }
+        if let Some(parent) = &self.parent_site {
+            fields.push(format!("PS={}", parent));
         }
 
         fields.join(";")
