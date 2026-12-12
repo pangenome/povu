@@ -527,6 +527,9 @@ impl NativeGfa {
         let candidates = self.candidate_sites(reference_idx);
         let leaf_keys = leaf_site_keys(&candidates);
         let mut calls = Vec::new();
+        // A bubble the reference passes more than once gets one record per pass: the first keeps the
+        // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
+        let mut passes = HashMap::<String, usize>::new();
 
         for key in leaf_keys {
             let site = candidates.get(&key).expect("leaf key is from candidates");
@@ -639,7 +642,14 @@ impl NativeGfa {
                 chrom: reference.name.clone(),
                 contig_order: 0,
                 pos,
-                id: boundary_id,
+                id: match passes
+                    .entry(boundary_id.clone())
+                    .and_modify(|n| *n += 1)
+                    .or_insert(1)
+                {
+                    1 => boundary_id,
+                    n => format!("{boundary_id}_{n}"),
+                },
                 ref_allele,
                 ref_traversal,
                 alternates,

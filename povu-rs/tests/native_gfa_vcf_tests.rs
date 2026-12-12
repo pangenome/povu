@@ -135,6 +135,34 @@ W\tHG3\t1\tchr1\t0\t3\t>0>3
 }
 
 #[test]
+fn native_gfa_to_vcf_suffixes_repeated_bubble_ids() {
+    // HG1 passes the bubble >0>3 twice (a tandem copy): one record per pass, IDs >0>3 and >0>3_2
+    let gfa = "\
+H\tVN:Z:1.1
+S\t0\tA
+S\t1\tC
+S\t2\tG
+S\t3\tT
+S\t4\tA
+L\t0\t+\t1\t+\t0M
+L\t1\t+\t3\t+\t0M
+L\t0\t+\t2\t+\t0M
+L\t2\t+\t3\t+\t0M
+L\t3\t+\t4\t+\t0M
+L\t4\t+\t0\t+\t0M
+W\tHG1\t1\tchr1\t0\t7\t>0>1>3>4>0>1>3
+W\tHG2\t1\tchr1\t0\t7\t>0>2>3>4>0>2>3
+";
+    assert_eq!(
+        native_record_lines_from_text(gfa, "HG1"),
+        vec![
+            "HG1#1#chr1:0-7\t2\t>0>3\tC\tG\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=0\tGT\t0\t1",
+            "HG1#1#chr1:0-7\t6\t>0>3_2\tC\tG\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=0\tGT\t0\t1"
+        ]
+    );
+}
+
+#[test]
 fn native_gfa_exposes_flubble_decomposition_sites() {
     let gfa = "\
 H\tVN:Z:1.0
