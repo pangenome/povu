@@ -562,34 +562,45 @@ impl NativeGfa {
                 continue;
             }
 
-            let mut alternates = Vec::new();
-            let mut variant_type = None;
             let mut alt_entries: Vec<_> = alt_steps.iter().collect();
             alt_entries.sort_by_key(|(_steps, (index, _count))| *index);
-            for (steps, (_index, count)) in alt_entries {
-                let alt = self.alternate_for_site(start, &ref_internal, steps, *count)?;
-                let alt_type = alt.variant_type();
-                if let Some(existing) = variant_type {
-                    if existing != alt_type {
-                        return Err(Error::unsupported(
-                            "native Rust VCF extraction does not yet emit mixed variant types at one site",
-                        ));
-                    }
-                } else {
-                    variant_type = Some(alt_type);
-                }
-                alternates.push(alt);
+            let mut alternates = Vec::new();
+            for (steps, (_index, count)) in &alt_entries {
+                alternates.push(self.alternate_for_site(start, &ref_internal, steps, *count)?);
             }
-
-            let variant_type = variant_type.expect("alt_steps is nonempty");
-            let ref_allele = self.ref_allele_for_site(start, &ref_internal, variant_type)?;
-            let ref_traversal = ref_traversal_for_site(start, &ref_internal, variant_type);
-            let pos = site_position(
-                site.start_idx,
-                &ref_internal,
-                &reference_positions,
-                variant_type,
-            );
+            let variant_type = alternates[0].variant_type();
+            let (alternates, variant_type, ref_allele, ref_traversal, pos) = if alternates
+                .iter()
+                .all(|alt| alt.variant_type() == variant_type)
+            {
+                let ref_allele = self.ref_allele_for_site(start, &ref_internal, variant_type)?;
+                let ref_traversal = ref_traversal_for_site(start, &ref_internal, variant_type);
+                let pos = site_position(
+                    site.start_idx,
+                    &ref_internal,
+                    &reference_positions,
+                    variant_type,
+                );
+                (alternates, variant_type, ref_allele, ref_traversal, pos)
+            } else {
+                // Mixed types (e.g. a SNV and a deletion of the same base): as vg deconstruct does, every
+                // allele is prefixed with the last base of the start node, so REF and ALTs share one anchor.
+                let start_sequence = self.step_sequence(start)?;
+                let anchor = &start_sequence[start_sequence.len() - 1..];
+                let ref_allele = format!("{anchor}{}", self.steps_sequence(&ref_internal)?);
+                let mut anchored = Vec::new();
+                for (steps, (_index, count)) in alt_entries {
+                    let alternate = format!("{anchor}{}", self.steps_sequence(steps)?);
+                    anchored.push(AlternateAllele::new(
+                        AlleleConstruction::substitution(ref_allele.clone(), alternate),
+                        traversal_with_anchor(start, steps),
+                        *count,
+                    ));
+                }
+                let pos = reference_positions[site.start_idx] + start_sequence.len() as u64 - 1;
+                let ref_traversal = traversal_with_anchor(start, &ref_internal);
+                (anchored, VariantType::Sub, ref_allele, ref_traversal, pos)
+            };
             let genotypes = samples
                 .iter()
                 .map(|sample| {
