@@ -21,8 +21,11 @@ Supported VCF subset:
 * Variant types `DEL`, `INS`, `SUB`, and `SUBR`.  Flubble-tree sources may emit
   `DEL`, `INS`, or `SUB`; hairpin sources emit `SUBR`.
 * INFO fields `AC`, semantic `AF` ratios, `AN`, `NS`, `AT`, `VARTYPE`,
-  `TANGLED`, and optional `ES`/`LV`.  Non-`SUBR` records carry `ES` and `LV`;
-  `SUBR` hairpin inversion records omit them.
+  `TANGLED`, optional `ES`/`LV`, and optional `PS`.  Non-`SUBR` records carry
+  `ES` and `LV`; `SUBR` hairpin inversion records omit them.  The native
+  povu-rs writer writes every site, enclosing ones included, as
+  `vg deconstruct -a` does: a record inside another one has `LV > 0` and `PS`,
+  the ID of its nearest enclosing site.
 * Genotypes are phased allele calls where `0` is REF, alternate calls are
   one-based, and missing phases are represented semantically by `missing`.
 
@@ -277,6 +280,7 @@ structure Info where
   tangled : Bool
   enclosingSite? : Option String
   level? : Option Nat
+  parentSite? : Option String := none
   deriving Repr, DecidableEq, BEq
 
 /-- Deterministic semantic record ordering key. -/
@@ -358,6 +362,7 @@ structure VariantCall where
   tangled : Bool
   enclosingSite? : Option String
   level? : Option Nat
+  parentSite? : Option String := none
   referenceAlleleCount : Nat
   genotypes : List GenotypeColumn
   deriving Repr, DecidableEq

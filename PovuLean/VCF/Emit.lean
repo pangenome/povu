@@ -24,7 +24,8 @@ def info (call : VariantCall) : Info :=
     variantType := call.variantType
     tangled := call.tangled
     enclosingSite? := call.enclosingSite?
-    level? := call.level? }
+    level? := call.level?
+    parentSite? := call.parentSite? }
 
 end VariantCall
 

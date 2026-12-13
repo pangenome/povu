@@ -155,6 +155,18 @@ Why it matters: protects nested flubble presentation, especially `LV=1` and
 the current missing genotype convention for a sample that takes the outer
 sibling path and does not traverse the child site.
 
+The native povu-rs writer also writes the enclosing site, which holds HG3's
+allele (Lean `nestedDeletionNativeCalls`):
+
+```text
+CHROM=HG1#1#chr1 POS=2 ID=>0>5 REF=CTC ALT=CC,G
+INFO=AC=1,1;AF=1/3,1/3;AN=3;NS=3;AT=>1>3>4,>1>4,>2;VARTYPE=SUB;TANGLED=F;ES=>0>5;LV=0
+GT: HG1=0 HG2=1 HG3=2
+CHROM=HG1#1#chr1 POS=2 ID=>1>4 REF=CT ALT=C
+INFO=AC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1;PS=>0>5
+GT: HG1=0 HG2=1 HG3=.
+```
+
 External-tool note: this is the povu/Lean equivalent of graph-aware nesting
 metadata from `vg deconstruct -n`.  A vcfbub-like pass may later pop parents or
 rescue children, but the raw corpus keeps the child record explicit.

@@ -193,6 +193,11 @@ Rules:
 - use `LV=0` for top-level flubble records and increasing `LV` for nested
   records;
 - use `ES` as the current povu/Lean enclosing/source site id;
+- the native povu-rs writer (`gfa_to_vcf_document`) emits every site, enclosing
+  ones included, as `vg deconstruct -a` does, and gives each nested record `PS`,
+  the ID of its nearest enclosing site (a site encloses another one that it
+  spans, a shared boundary node included), so a sample that goes around a child
+  site has its allele in the parent record;
 - serialize child records at their semantic reference coordinate if the child
   has one on the selected reference path;
 - if a nested child exists only inside an inserted haplotype and has no ordinary

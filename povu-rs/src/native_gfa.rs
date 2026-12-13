@@ -547,19 +547,14 @@ impl NativeGfa {
         // around a site through a larger bubble has its allele in the larger one. A site encloses
         // another that it spans, a shared boundary node included: such a pair is parent and child,
         // and a sample's event is not written in two unrelated records.
-        let encloses = |outer: &SiteDraft, inner: &SiteDraft| {
-            outer != inner && outer.start_idx <= inner.start_idx && inner.end_idx <= outer.end_idx
-        };
-        for site in candidates.values() {
+        let sites = candidates.values().collect::<Vec<_>>();
+        let nesting = site_nesting(&sites);
+        for (site, (level, parent)) in sites.iter().zip(nesting) {
             let ref_internal = reference.steps[site.start_idx + 1..site.end_idx].to_vec();
             let start = &reference.steps[site.start_idx];
             let end = &reference.steps[site.end_idx];
             let boundary_id = format!("{}{}", start.token(), end.token());
-            let enclosing = candidates.values().filter(|other| encloses(other, site));
-            let level = enclosing.clone().count() as u32;
-            let parent_id = enclosing
-                .min_by_key(|other| (other.end_idx - other.start_idx, other.start_idx))
-                .map(|parent| parent_boundary_id(parent, reference));
+            let parent_id = parent.map(|p| parent_boundary_id(sites[p], reference));
 
             let mut alt_steps = BTreeMap::<Vec<Step>, (usize, u64)>::new();
             let mut sample_alleles = BTreeMap::<String, Vec<GenotypeAllele>>::new();
@@ -1141,6 +1136,61 @@ fn nearest_parent_id(
         .filter(|other| other.start_idx < site.start_idx && site.end_idx < other.end_idx)
         .min_by_key(|other| other.end_idx - other.start_idx)
         .map(|parent| parent_boundary_id(parent, reference))
+}
+
+/// For each site (distinct reference step ranges), the number of other sites that enclose it (a shared boundary
+/// included) and the index of the smallest one (by length, then start): its nesting level and parent. One sweep by
+/// start, longer first, so every enclosing site is seen before the site: a Fenwick tree over end steps counts those
+/// that end at or after it, and a segment tree over end steps keeps the smallest of them, in O(n log n).
+fn site_nesting(sites: &[&SiteDraft]) -> Vec<(u32, Option<usize>)> {
+    let size = sites
+        .iter()
+        .map(|s| s.end_idx + 1)
+        .max()
+        .unwrap_or(0)
+        .next_power_of_two();
+    let mut order = (0..sites.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&i| (sites[i].start_idx, std::cmp::Reverse(sites[i].end_idx)));
+    let mut fenwick = vec![0u32; size + 1];
+    let mut smallest = vec![(usize::MAX, usize::MAX, usize::MAX); 2 * size];
+    let mut out = vec![(0, None); sites.len()];
+    for (inserted, i) in order.into_iter().enumerate() {
+        let (start, end) = (sites[i].start_idx, sites[i].end_idx);
+        let (mut ended_before, mut k) = (0, end);
+        while k > 0 {
+            ended_before += fenwick[k];
+            k &= k - 1;
+        }
+        let (mut best, mut lo, mut hi) = (smallest[0], end + size, 2 * size);
+        while lo < hi {
+            if lo & 1 == 1 {
+                best = best.min(smallest[lo]);
+                lo += 1;
+            }
+            if hi & 1 == 1 {
+                hi -= 1;
+                best = best.min(smallest[hi]);
+            }
+            lo /= 2;
+            hi /= 2;
+        }
+        out[i] = (
+            inserted as u32 - ended_before,
+            (best.2 != usize::MAX).then_some(best.2),
+        );
+        let mut k = end + 1;
+        while k <= size {
+            fenwick[k] += 1;
+            k += k & k.wrapping_neg();
+        }
+        let mut node = end + size;
+        smallest[node] = smallest[node].min((end - start, start, i));
+        while node > 1 {
+            node /= 2;
+            smallest[node] = smallest[2 * node].min(smallest[2 * node + 1]);
+        }
+    }
+    out
 }
 
 fn parent_boundary_id(site: &SiteDraft, reference: &PathRecord) -> String {
