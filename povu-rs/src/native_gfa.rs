@@ -99,6 +99,8 @@ pub struct NativeGfa {
     pub segments: Vec<SegmentRecord>,
     pub links: Vec<LinkRecord>,
     pub paths: Vec<PathRecord>,
+    /// Index of each segment in `segments`, by name.
+    segment_index: HashMap<String, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,10 +358,16 @@ impl NativeGfa {
             }
         }
 
+        let segment_index = segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| (segment.name.clone(), index))
+            .collect();
         let graph = Self {
             segments,
             links,
             paths,
+            segment_index,
         };
         graph.validate()?;
         Ok(graph)
@@ -854,9 +862,9 @@ impl NativeGfa {
 
     fn step_sequence(&self, step: &Step) -> Result<String> {
         let segment = self
-            .segments
-            .iter()
-            .find(|segment| segment.name == step.segment)
+            .segment_index
+            .get(&step.segment)
+            .map(|&index| &self.segments[index])
             .ok_or_else(|| Error::invalid_gfa(format!("unknown segment '{}'", step.segment)))?;
         Ok(match step.strand {
             Strand::Forward => segment.sequence.clone(),
