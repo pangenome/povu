@@ -62,9 +62,13 @@ def infoFields (info : VCF.Info) : List String :=
     match info.enclosingSite? with
     | none => base
     | some site => base ++ ["ES=" ++ site]
-  match info.level? with
-  | none => withEs
-  | some level => withEs ++ ["LV=" ++ toString level]
+  let withLv :=
+    match info.level? with
+    | none => withEs
+    | some level => withEs ++ ["LV=" ++ toString level]
+  match info.parentSite? with
+  | none => withLv
+  | some site => withLv ++ ["PS=" ++ site]
 
 def recordLine (record : VCF.Record) : String :=
   joinTab
@@ -389,8 +393,10 @@ example : deletionFlubbleCall.WellFormed := by
 Semantic expectation for `fixtures/nested_deletion.gfa`.
 
 The graph has an outer branch and an inner branch on the reference side.  The
-current end-to-end implementation emits the inner deletion at `LV=1`; the outer
+C++ end-to-end implementation emits the inner deletion at `LV=1`; the outer
 sample that takes the sibling branch is represented as missing for this record.
+The native povu-rs writer also writes the enclosing site, see
+`nestedDeletionNativeCalls`.
 -/
 def nestedDeletionAlt : VCF.AlternateAllele :=
   { construction := VCF.AlleleConstruction.deletion "C" "T"
@@ -414,6 +420,52 @@ def nestedDeletionCall : VCF.VariantCall :=
     genotypes := [sampleHG1Ref, sampleHG2Alt, sampleHG3Missing] }
 
 example : nestedDeletionCall.WellFormed := by
+  native_decide
+
+/--
+Native povu-rs expectation for `fixtures/nested_deletion.gfa`: every site is
+written, as `vg deconstruct -a` does.  The enclosing site `>0>5` is at `LV=0`
+and holds HG3's allele, which goes around the inner site; the inner deletion is
+at `LV=1` with `PS=>0>5`.
+-/
+def nestedOuterNode : Algorithms.FlubbleTree.Node :=
+  { boundary := Algorithms.Flubble.Examples.nestedOuterBoundary
+    parent? := none }
+
+def nestedDeletionNativeOuterCall : VCF.VariantCall :=
+  { source := VCF.VariantSource.flubble nestedOuterNode
+    chrom := "HG1#1#chr1"
+    contigOrder := 0
+    pos := 2
+    id := ">0>5"
+    ref := "CTC"
+    refTraversal := ">1>3>4"
+    alternates :=
+      [ { construction := VCF.AlleleConstruction.substitution "CTC" "CC"
+          traversal := ">1>4"
+          count := 1 }
+      , { construction := VCF.AlleleConstruction.substitution "CTC" "G"
+          traversal := ">2"
+          count := 1 } ]
+    variantType := VCF.VariantType.sub
+    tangled := false
+    enclosingSite? := some ">0>5"
+    level? := some 0
+    referenceAlleleCount := 1
+    genotypes :=
+      [ sampleHG1Ref, sampleHG2Alt
+      , { sample := "HG3", alleles := [VCF.GenotypeAllele.alt 2] } ] }
+
+def nestedDeletionNativeCalls : List VCF.VariantCall :=
+  [nestedDeletionNativeOuterCall, { nestedDeletionCall with parentSite? := some ">0>5" }]
+
+example : nestedDeletionNativeOuterCall.WellFormed := by
+  native_decide
+
+example :
+    (VCF.emitRecords nestedDeletionNativeCalls).map recordLine =
+      [ "HG1#1#chr1\t2\t>0>5\tCTC\tCC,G\t60\tPASS\tAC=1,1;AF=1/3,1/3;AN=3;NS=3;AT=>1>3>4,>1>4,>2;VARTYPE=SUB;TANGLED=F;ES=>0>5;LV=0\tGT\t0\t1\t2"
+      , "HG1#1#chr1\t2\t>1>4\tCT\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1;PS=>0>5\tGT\t0\t1\t." ] := by
   native_decide
 
 /--

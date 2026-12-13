@@ -99,6 +99,8 @@ pub struct NativeGfa {
     pub segments: Vec<SegmentRecord>,
     pub links: Vec<LinkRecord>,
     pub paths: Vec<PathRecord>,
+    /// Index of each segment in `segments`, by name.
+    segment_index: HashMap<String, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,10 +358,16 @@ impl NativeGfa {
             }
         }
 
+        let segment_index = segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| (segment.name.clone(), index))
+            .collect();
         let graph = Self {
             segments,
             links,
             paths,
+            segment_index,
         };
         graph.validate()?;
         Ok(graph)
@@ -524,8 +532,7 @@ impl NativeGfa {
     ) -> Result<Vec<VariantCall>> {
         let reference = &self.paths[reference_idx];
         let reference_positions = self.reference_positions(reference)?;
-        let candidates = self.candidate_sites(reference_idx);
-        let leaf_keys = leaf_site_keys(&candidates);
+        let candidates = laminar_sites(self.candidate_sites(reference_idx));
         let mut calls = Vec::new();
         // A bubble the reference passes more than once gets one record per pass: the first keeps the
         // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
@@ -544,14 +551,18 @@ impl NativeGfa {
             })
             .collect::<Vec<_>>();
 
-        for key in leaf_keys {
-            let site = candidates.get(&key).expect("leaf key is from candidates");
+        // Every site is written, enclosing ones too (as vg deconstruct -a does), so a sample that goes
+        // around a site through a larger bubble has its allele in the larger one. A site encloses
+        // another that it spans, a shared boundary node included: such a pair is parent and child,
+        // and a sample's event is not written in two unrelated records.
+        let sites = candidates.values().collect::<Vec<_>>();
+        let nesting = site_nesting(&sites);
+        for (site, (level, parent)) in sites.iter().zip(nesting) {
             let ref_internal = reference.steps[site.start_idx + 1..site.end_idx].to_vec();
             let start = &reference.steps[site.start_idx];
             let end = &reference.steps[site.end_idx];
             let boundary_id = format!("{}{}", start.token(), end.token());
-            let parent_id = nearest_parent_id(&candidates, site, reference);
-            let level = nesting_level(&candidates, site) as u32;
+            let parent_id = parent.map(|p| parent_boundary_id(sites[p], reference));
 
             let mut alt_steps = BTreeMap::<Vec<Step>, (usize, u64)>::new();
             let mut sample_alleles = BTreeMap::<String, Vec<GenotypeAllele>>::new();
@@ -851,9 +862,9 @@ impl NativeGfa {
 
     fn step_sequence(&self, step: &Step) -> Result<String> {
         let segment = self
-            .segments
-            .iter()
-            .find(|segment| segment.name == step.segment)
+            .segment_index
+            .get(&step.segment)
+            .map(|&index| &self.segments[index])
             .ok_or_else(|| Error::invalid_gfa(format!("unknown segment '{}'", step.segment)))?;
         Ok(match step.strand {
             Strand::Forward => segment.sequence.clone(),
@@ -1133,6 +1144,97 @@ fn nearest_parent_id(
         .filter(|other| other.start_idx < site.start_idx && site.end_idx < other.end_idx)
         .min_by_key(|other| other.end_idx - other.start_idx)
         .map(|parent| parent_boundary_id(parent, reference))
+}
+
+/// Replace sites that cross (one starts inside the other and ends after it) by their union, until no two sites cross,
+/// so the sites nest like a snarl tree: two haplotypes that leave and rejoin the reference at staggered points get one
+/// site spanning both windows, and no haplotype's sequence is written in two overlapping records. One sweep by start,
+/// longer first, with a stack of open sites: a site that ends after the innermost open site containing its start is
+/// merged with it and with every open site it then crosses, in O(n log n).
+fn laminar_sites(candidates: BTreeMap<SiteKey, SiteDraft>) -> BTreeMap<SiteKey, SiteDraft> {
+    let mut order = candidates.into_keys().collect::<Vec<_>>();
+    order.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+    let mut done = Vec::<SiteKey>::new();
+    let mut open = Vec::<SiteKey>::new();
+    for (start, end) in order {
+        while let Some(&top) = open.last() {
+            if top.1 > start {
+                break;
+            }
+            done.push(top);
+            open.pop();
+        }
+        let mut site = (start, end);
+        while let Some(&top) = open.last() {
+            if top.1 >= site.1 {
+                break;
+            }
+            open.pop();
+            site = (top.0.min(site.0), site.1);
+        }
+        if open.last() != Some(&site) {
+            open.push(site);
+        }
+    }
+    done.extend(open);
+    done.into_iter()
+        .map(|(start_idx, end_idx)| ((start_idx, end_idx), SiteDraft { start_idx, end_idx }))
+        .collect()
+}
+
+/// For each site (distinct reference step ranges), the number of other sites that enclose it (a shared boundary
+/// included) and the index of the smallest one (by length, then start): its nesting level and parent. One sweep by
+/// start, longer first, so every enclosing site is seen before the site: a Fenwick tree over end steps counts those
+/// that end at or after it, and a segment tree over end steps keeps the smallest of them, in O(n log n).
+fn site_nesting(sites: &[&SiteDraft]) -> Vec<(u32, Option<usize>)> {
+    let size = sites
+        .iter()
+        .map(|s| s.end_idx + 1)
+        .max()
+        .unwrap_or(0)
+        .next_power_of_two();
+    let mut order = (0..sites.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&i| (sites[i].start_idx, std::cmp::Reverse(sites[i].end_idx)));
+    let mut fenwick = vec![0u32; size + 1];
+    let mut smallest = vec![(usize::MAX, usize::MAX, usize::MAX); 2 * size];
+    let mut out = vec![(0, None); sites.len()];
+    for (inserted, i) in order.into_iter().enumerate() {
+        let (start, end) = (sites[i].start_idx, sites[i].end_idx);
+        let (mut ended_before, mut k) = (0, end);
+        while k > 0 {
+            ended_before += fenwick[k];
+            k &= k - 1;
+        }
+        let (mut best, mut lo, mut hi) = (smallest[0], end + size, 2 * size);
+        while lo < hi {
+            if lo & 1 == 1 {
+                best = best.min(smallest[lo]);
+                lo += 1;
+            }
+            if hi & 1 == 1 {
+                hi -= 1;
+                best = best.min(smallest[hi]);
+            }
+            lo /= 2;
+            hi /= 2;
+        }
+        out[i] = (
+            inserted as u32 - ended_before,
+            (best.2 != usize::MAX).then_some(best.2),
+        );
+        let mut k = end + 1;
+        while k <= size {
+            fenwick[k] += 1;
+            k += k & k.wrapping_neg();
+        }
+        let mut node = end + size;
+        smallest[node] = smallest[node].min((end - start, start, i));
+        while node > 1 {
+            node /= 2;
+            smallest[node] = smallest[2 * node].min(smallest[2 * node + 1]);
+        }
+    }
+    out
 }
 
 fn parent_boundary_id(site: &SiteDraft, reference: &PathRecord) -> String {

@@ -255,17 +255,32 @@ fn native_gfa_to_vcf_matches_lean_insertion_and_deletion_fixtures() {
 }
 
 #[test]
-fn native_gfa_to_vcf_matches_lean_nested_leaf_fixtures() {
+fn native_gfa_to_vcf_writes_enclosing_and_nested_sites() {
+    // HG3 goes around the inner site through the outer one: its allele is in the outer record
     assert_eq!(
         native_record_lines("nested_deletion.gfa", "HG1"),
         vec![
-            "HG1#1#chr1\t2\t>1>4\tCT\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1\tGT\t0\t1\t."
+            "HG1#1#chr1\t2\t>0>5\tCTC\tCC,G\t60\tPASS\tAC=1,1;AF=0.3333333333333333,0.3333333333333333;AN=3;NS=3;AT=>1>3>4,>1>4,>2;VARTYPE=SUB;TANGLED=F;ES=>0>5;LV=0\tGT\t0\t1\t2",
+            "HG1#1#chr1\t2\t>1>4\tCT\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1;PS=>0>5\tGT\t0\t1\t."
         ]
     );
     assert_eq!(
         native_record_lines("nested_substitution_missing_outer.gfa", "HG1"),
         vec![
-            "HG1#1#chr1\t3\t>1>4\tT\tG\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>3,>6;VARTYPE=SUB;TANGLED=F;ES=>1>4;LV=1\tGT\t0\t1\t."
+            "HG1#1#chr1\t2\t>0>5\tCTC\tCGC,G\t60\tPASS\tAC=1,1;AF=0.3333333333333333,0.3333333333333333;AN=3;NS=3;AT=>1>3>4,>1>6>4,>2;VARTYPE=SUB;TANGLED=F;ES=>0>5;LV=0\tGT\t0\t1\t2",
+            "HG1#1#chr1\t3\t>1>4\tT\tG\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>3,>6;VARTYPE=SUB;TANGLED=F;ES=>1>4;LV=1;PS=>0>5\tGT\t0\t1\t."
+        ]
+    );
+    // Sites >0>1 and >0>2 share node 0: the one spanning the other is its parent, so HG2's
+    // insertion is written once at level 0
+    let gfa = "S\t0\tAAAA\nS\t1\tC\nS\t2\tGGGG\nS\t3\tT\n\
+        L\t0\t+\t1\t+\t0M\nL\t1\t+\t2\t+\t0M\nL\t0\t+\t3\t+\t0M\nL\t3\t+\t1\t+\t0M\nL\t0\t+\t2\t+\t0M\n\
+        P\tHG1#1#chr1\t0+,1+,2+\t*\nP\tHG2#1#chr1\t0+,3+,1+,2+\t*\nP\tHG3#1#chr1\t0+,2+\t*\n";
+    assert_eq!(
+        native_record_lines_from_text(gfa, "HG1"),
+        vec![
+            "HG1#1#chr1\t1\t>0>1\tAAAA\tAAAAT\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>0,>0>3;VARTYPE=INS;TANGLED=F;ES=>0>1;LV=1;PS=>0>2\tGT\t0\t1\t.",
+            "HG1#1#chr1\t4\t>0>2\tAC\tATC,A\t60\tPASS\tAC=1,1;AF=0.3333333333333333,0.3333333333333333;AN=3;NS=3;AT=>0>1,>0>3>1,>0;VARTYPE=SUB;TANGLED=F;ES=>0>2;LV=0\tGT\t0\t1\t2"
         ]
     );
 }
@@ -330,4 +345,20 @@ fn native_gfa_to_vcf_rejects_unsupported_lean_failure_fixtures() {
             "expected InvalidGfa for {fixture}, got {err:?}"
         );
     }
+}
+
+#[test]
+fn native_gfa_to_vcf_merges_crossing_sites() {
+    // H1 leaves the reference after node 0 and rejoins at 3, H2 leaves after 1 and rejoins at 4: the windows >0>3 and
+    // >1>4 cross, so one site >0>4 spans both
+    let gfa = "S\t0\tA\nS\t1\tC\nS\t2\tG\nS\t3\tT\nS\t4\tA\nS\t5\tC\nS\t6\tGG\nS\t7\tTT\n\
+        L\t0\t+\t1\t+\t0M\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t3\t+\t4\t+\t0M\nL\t4\t+\t5\t+\t0M\n\
+        L\t0\t+\t6\t+\t0M\nL\t6\t+\t3\t+\t0M\nL\t1\t+\t7\t+\t0M\nL\t7\t+\t4\t+\t0M\n\
+        P\tR#1#chr1\t0+,1+,2+,3+,4+,5+\t*\nP\tH1#1#chr1\t0+,6+,3+,4+,5+\t*\nP\tH2#1#chr1\t0+,1+,7+,4+,5+\t*\n";
+    assert_eq!(
+        native_record_lines_from_text(gfa, "R"),
+        vec![
+            "R#1#chr1\t2\t>0>4\tCGT\tGGT,CTT\t60\tPASS\tAC=1,1;AF=0.3333333333333333,0.3333333333333333;AN=3;NS=3;AT=>1>2>3,>6>3,>1>7;VARTYPE=SUB;TANGLED=F;ES=>0>4;LV=0\tGT\t0\t1\t2"
+        ]
+    );
 }
