@@ -197,7 +197,9 @@ Rules:
   ones included, as `vg deconstruct -a` does, and gives each nested record `PS`,
   the ID of its nearest enclosing site (a site encloses another one that it
   spans, a shared boundary node included), so a sample that goes around a child
-  site has its allele in the parent record;
+  site has its allele in the parent record; two sites that cross (one starts
+  inside the other and ends after it) are replaced by their union, so sites nest
+  like a snarl tree and `LV=0` records do not overlap;
 - serialize child records at their semantic reference coordinate if the child
   has one on the selected reference path;
 - if a nested child exists only inside an inserted haplotype and has no ordinary

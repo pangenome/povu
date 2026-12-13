@@ -25,7 +25,8 @@ Supported VCF subset:
   `ES` and `LV`; `SUBR` hairpin inversion records omit them.  The native
   povu-rs writer writes every site, enclosing ones included, as
   `vg deconstruct -a` does: a record inside another one has `LV > 0` and `PS`,
-  the ID of its nearest enclosing site.
+  the ID of its nearest enclosing site.  Crossing sites are replaced by their
+  union, so the sites nest like a snarl tree.
 * Genotypes are phased allele calls where `0` is REF, alternate calls are
   one-based, and missing phases are represented semantically by `missing`.
 

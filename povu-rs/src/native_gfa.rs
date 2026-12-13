@@ -532,7 +532,7 @@ impl NativeGfa {
     ) -> Result<Vec<VariantCall>> {
         let reference = &self.paths[reference_idx];
         let reference_positions = self.reference_positions(reference)?;
-        let candidates = self.candidate_sites(reference_idx);
+        let candidates = laminar_sites(self.candidate_sites(reference_idx));
         let mut calls = Vec::new();
         // A bubble the reference passes more than once gets one record per pass: the first keeps the
         // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
@@ -1144,6 +1144,42 @@ fn nearest_parent_id(
         .filter(|other| other.start_idx < site.start_idx && site.end_idx < other.end_idx)
         .min_by_key(|other| other.end_idx - other.start_idx)
         .map(|parent| parent_boundary_id(parent, reference))
+}
+
+/// Replace sites that cross (one starts inside the other and ends after it) by their union, until no two sites cross,
+/// so the sites nest like a snarl tree: two haplotypes that leave and rejoin the reference at staggered points get one
+/// site spanning both windows, and no haplotype's sequence is written in two overlapping records. One sweep by start,
+/// longer first, with a stack of open sites: a site that ends after the innermost open site containing its start is
+/// merged with it and with every open site it then crosses, in O(n log n).
+fn laminar_sites(candidates: BTreeMap<SiteKey, SiteDraft>) -> BTreeMap<SiteKey, SiteDraft> {
+    let mut order = candidates.into_keys().collect::<Vec<_>>();
+    order.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+    let mut done = Vec::<SiteKey>::new();
+    let mut open = Vec::<SiteKey>::new();
+    for (start, end) in order {
+        while let Some(&top) = open.last() {
+            if top.1 > start {
+                break;
+            }
+            done.push(top);
+            open.pop();
+        }
+        let mut site = (start, end);
+        while let Some(&top) = open.last() {
+            if top.1 >= site.1 {
+                break;
+            }
+            open.pop();
+            site = (top.0.min(site.0), site.1);
+        }
+        if open.last() != Some(&site) {
+            open.push(site);
+        }
+    }
+    done.extend(open);
+    done.into_iter()
+        .map(|(start_idx, end_idx)| ((start_idx, end_idx), SiteDraft { start_idx, end_idx }))
+        .collect()
 }
 
 /// For each site (distinct reference step ranges), the number of other sites that enclose it (a shared boundary

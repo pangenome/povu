@@ -346,3 +346,19 @@ fn native_gfa_to_vcf_rejects_unsupported_lean_failure_fixtures() {
         );
     }
 }
+
+#[test]
+fn native_gfa_to_vcf_merges_crossing_sites() {
+    // H1 leaves the reference after node 0 and rejoins at 3, H2 leaves after 1 and rejoins at 4: the windows >0>3 and
+    // >1>4 cross, so one site >0>4 spans both
+    let gfa = "S\t0\tA\nS\t1\tC\nS\t2\tG\nS\t3\tT\nS\t4\tA\nS\t5\tC\nS\t6\tGG\nS\t7\tTT\n\
+        L\t0\t+\t1\t+\t0M\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t3\t+\t4\t+\t0M\nL\t4\t+\t5\t+\t0M\n\
+        L\t0\t+\t6\t+\t0M\nL\t6\t+\t3\t+\t0M\nL\t1\t+\t7\t+\t0M\nL\t7\t+\t4\t+\t0M\n\
+        P\tR#1#chr1\t0+,1+,2+,3+,4+,5+\t*\nP\tH1#1#chr1\t0+,6+,3+,4+,5+\t*\nP\tH2#1#chr1\t0+,1+,7+,4+,5+\t*\n";
+    assert_eq!(
+        native_record_lines_from_text(gfa, "R"),
+        vec![
+            "R#1#chr1\t2\t>0>4\tCGT\tGGT,CTT\t60\tPASS\tAC=1,1;AF=0.3333333333333333,0.3333333333333333;AN=3;NS=3;AT=>1>2>3,>6>3,>1>7;VARTYPE=SUB;TANGLED=F;ES=>0>4;LV=0\tGT\t0\t1\t2"
+        ]
+    );
+}
