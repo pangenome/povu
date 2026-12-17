@@ -362,3 +362,44 @@ fn native_gfa_to_vcf_merges_crossing_sites() {
         ]
     );
 }
+
+#[test]
+fn native_gfa_to_vcf_skips_far_placed_path_ends() {
+    // a 10-bp path end after a 5-kb skip is not placed, a 1-kb one is
+    let gfa = |end_bp: usize| {
+        format!(
+            "S\t1\t{}\nS\t2\t{}\nS\t3\t{}\nS\t4\tT\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\n\
+             L\t4\t+\t3\t+\t0M\nP\tR#1#chr1\t1+,2+,3+\t*\nP\tH#1#chr1\t1+,4+,3+\t*\n",
+            "A".repeat(1000),
+            "C".repeat(5000),
+            "G".repeat(end_bp)
+        )
+    };
+    let ids = |bp| {
+        native_record_lines_from_text(&gfa(bp), "R")
+            .iter()
+            .map(|line| line.split('\t').nth(2).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(1000), vec![">1>3"]);
+    assert!(ids(10).is_empty());
+}
+
+#[test]
+fn native_gfa_to_vcf_n_gaps_as_missing() {
+    // H has NN where R has CCCC: a variant by default, missing data with the option
+    let gfa = "S\t1\tA\nS\t2\tCCCC\nS\t3\tG\nS\t4\tNN\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\n\
+               L\t1\t+\t4\t+\t0M\nL\t4\t+\t3\t+\t0M\nP\tR#1#chr1\t1+,2+,3+\t*\nP\tH#1#chr1\t1+,4+,3+\t*\n";
+    let records = |enabled| {
+        let graph = NativeGfa::parse(gfa)
+            .unwrap()
+            .with_n_gaps_as_missing(enabled);
+        graph
+            .to_vcf_document(&["R".to_string()])
+            .unwrap()
+            .calls
+            .len()
+    };
+    assert_eq!(records(false), 1);
+    assert_eq!(records(true), 0);
+}

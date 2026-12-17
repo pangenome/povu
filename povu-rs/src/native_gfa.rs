@@ -101,6 +101,8 @@ pub struct NativeGfa {
     pub paths: Vec<PathRecord>,
     /// Index of each segment in `segments`, by name.
     segment_index: HashMap<String, usize>,
+    /// Treat an all-N path stretch between two matches as missing data, not a deletion.
+    n_gaps_as_missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,6 +370,7 @@ impl NativeGfa {
             links,
             paths,
             segment_index,
+            n_gaps_as_missing: false,
         };
         graph.validate()?;
         Ok(graph)
@@ -431,6 +434,11 @@ impl NativeGfa {
         links
     }
 
+    pub fn with_n_gaps_as_missing(mut self, enabled: bool) -> Self {
+        self.n_gaps_as_missing = enabled;
+        self
+    }
+
     pub fn to_vcf_document(&self, reference_names: &[String]) -> Result<VcfDocument> {
         let reference_idx = self.reference_path_index(reference_names)?;
         let reference = &self.paths[reference_idx];
@@ -455,7 +463,7 @@ impl NativeGfa {
     pub fn decompose_flubbles(&self, reference_names: &[String]) -> Result<FlubbleDecomposition> {
         let reference_idx = self.reference_path_index(reference_names)?;
         let reference = &self.paths[reference_idx];
-        let candidates = self.candidate_sites(reference_idx);
+        let candidates = self.candidate_sites(reference_idx)?;
         let leaf_keys = leaf_site_keys(&candidates);
         let leaf_set = leaf_keys.into_iter().collect::<HashSet<_>>();
         let mut sites = Vec::with_capacity(candidates.len());
@@ -532,7 +540,7 @@ impl NativeGfa {
     ) -> Result<Vec<VariantCall>> {
         let reference = &self.paths[reference_idx];
         let reference_positions = self.reference_positions(reference)?;
-        let candidates = laminar_sites(self.candidate_sites(reference_idx));
+        let candidates = laminar_sites(self.candidate_sites(reference_idx)?);
         let mut calls = Vec::new();
         // A bubble the reference passes more than once gets one record per pass: the first keeps the
         // bubble ID, later passes (in path order) get _2, _3, ... so that record IDs stay unique
@@ -541,15 +549,28 @@ impl NativeGfa {
         // found the sites) pairs with this site's reference steps, so every pass of a repeated bubble
         // is genotyped from its own traversal
         let reference_index = reference_step_index(&reference.steps);
+        let reference_offsets = self.step_offsets(&reference.steps)?;
         let matched = self
             .paths
             .par_iter()
             .map(|path| {
-                collinear_matches(&reference_index, &path.steps)
-                    .into_iter()
-                    .collect::<HashMap<usize, usize>>()
+                let matches = self.placed_matches(&reference_index, &reference_offsets, path)?;
+                let mut gaps = Vec::new();
+                for window in matches.windows(2) {
+                    let ((ref_start, path_start), (ref_end, path_end)) = (window[0], window[1]);
+                    if ref_end > ref_start
+                        && path_end > path_start
+                        && self.is_n_gap(
+                            &reference.steps[ref_start + 1..ref_end],
+                            &path.steps[path_start + 1..path_end],
+                        )?
+                    {
+                        gaps.push((path_start, path_end));
+                    }
+                }
+                Ok((matches.into_iter().collect::<HashMap<usize, usize>>(), gaps))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
 
         // Every site is written, enclosing ones too (as vg deconstruct -a does), so a sample that goes
         // around a site through a larger bubble has its allele in the larger one. A site encloses
@@ -571,9 +592,11 @@ impl NativeGfa {
                 let mut alleles = Vec::new();
                 for path_idx in &sample_paths[sample] {
                     let path = &self.paths[*path_idx];
-                    let pair = &matched[*path_idx];
+                    let (pair, gaps) = &matched[*path_idx];
                     let allele = match (pair.get(&site.start_idx), pair.get(&site.end_idx)) {
-                        (Some(&from), Some(&to)) if from < to => {
+                        (Some(&from), Some(&to))
+                            if from < to && !gaps.iter().any(|&(s, e)| from <= s && e <= to) =>
+                        {
                             Some(path.steps[from + 1..to].to_vec())
                         }
                         _ => None,
@@ -695,18 +718,17 @@ impl NativeGfa {
         Ok(calls)
     }
 
-    fn candidate_sites(&self, reference_idx: usize) -> BTreeMap<SiteKey, SiteDraft> {
+    fn candidate_sites(&self, reference_idx: usize) -> Result<BTreeMap<SiteKey, SiteDraft>> {
         let reference = &self.paths[reference_idx];
         let reference_index = reference_step_index(&reference.steps);
+        let reference_offsets = self.step_offsets(&reference.steps)?;
         let per_path = self
             .paths
             .par_iter()
             .enumerate()
-            .filter_map(|(path_idx, path)| {
-                if path_idx == reference_idx {
-                    return None;
-                }
-                let matches = collinear_matches(&reference_index, &path.steps);
+            .filter(|(path_idx, _)| *path_idx != reference_idx)
+            .map(|(_, path)| {
+                let matches = self.placed_matches(&reference_index, &reference_offsets, path)?;
                 let mut path_candidates = Vec::new();
                 for window in matches.windows(2) {
                     let (ref_start, path_start) = window[0];
@@ -716,7 +738,7 @@ impl NativeGfa {
                     }
                     let ref_internal = &reference.steps[ref_start + 1..ref_end];
                     let alt_internal = &path.steps[path_start + 1..path_end];
-                    if ref_internal == alt_internal {
+                    if ref_internal == alt_internal || self.is_n_gap(ref_internal, alt_internal)? {
                         continue;
                     }
                     path_candidates.push(SiteDraft {
@@ -724,9 +746,9 @@ impl NativeGfa {
                         end_idx: ref_end,
                     });
                 }
-                (!path_candidates.is_empty()).then_some(path_candidates)
+                Ok(path_candidates)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
 
         let mut candidates = BTreeMap::<SiteKey, SiteDraft>::new();
         for path_candidates in per_path {
@@ -736,7 +758,56 @@ impl NativeGfa {
                     .or_insert(site);
             }
         }
-        candidates
+        Ok(candidates)
+    }
+
+    fn is_n_gap(&self, reference_internal: &[Step], path_internal: &[Step]) -> Result<bool> {
+        if !self.n_gaps_as_missing
+            || path_internal.is_empty()
+            || path_internal == reference_internal
+        {
+            return Ok(false);
+        }
+        for step in path_internal {
+            if !self
+                .step_sequence(step)?
+                .bytes()
+                .all(|b| b == b'N' || b == b'n')
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Start offset (bp) of each step, plus the total length.
+    fn step_offsets(&self, steps: &[Step]) -> Result<Vec<u64>> {
+        let mut offsets = Vec::with_capacity(steps.len() + 1);
+        let mut next = 0_u64;
+        offsets.push(next);
+        for step in steps {
+            let index = self.segment_index.get(&step.segment).ok_or_else(|| {
+                Error::invalid_gfa(format!("unknown segment '{}'", step.segment))
+            })?;
+            next += self.segments[*index].sequence.len() as u64;
+            offsets.push(next);
+        }
+        Ok(offsets)
+    }
+
+    /// Collinear matches of `path` to the reference, filtered by `placed_blocks`.
+    fn placed_matches(
+        &self,
+        reference_index: &HashMap<Step, Vec<usize>>,
+        reference_offsets: &[u64],
+        path: &PathRecord,
+    ) -> Result<Vec<(usize, usize)>> {
+        let matches = collinear_matches(reference_index, &path.steps);
+        Ok(placed_blocks(
+            matches,
+            reference_offsets,
+            &self.step_offsets(&path.steps)?,
+        ))
     }
 
     fn try_hairpin_call(
@@ -1081,6 +1152,75 @@ fn collinear_matches(
     }
     matches.reverse();
     matches
+}
+
+/// Skip difference (bp) between consecutive matches that starts a new block.
+const BLOCK_SPLIT_BP: u64 = 1_000;
+/// Cost of joining two blocks: open + per bp of skip difference.
+const BLOCK_JOIN_OPEN_BP: f64 = 100.0;
+const BLOCK_JOIN_COST_PER_BP: f64 = 0.05;
+
+/// Keeps the chain of match blocks with the best matched bp minus join costs, dropping far-placed repeat hits.
+fn placed_blocks(
+    matches: Vec<(usize, usize)>,
+    reference_offsets: &[u64],
+    path_offsets: &[u64],
+) -> Vec<(usize, usize)> {
+    let mut cuts = vec![0];
+    for i in 1..matches.len() {
+        let (prev, next) = (matches[i - 1], matches[i]);
+        let reference_skip = reference_offsets[next.0] - reference_offsets[prev.0];
+        let path_skip = path_offsets[next.1] - path_offsets[prev.1];
+        if reference_skip.abs_diff(path_skip) > BLOCK_SPLIT_BP {
+            cuts.push(i);
+        }
+    }
+    cuts.push(matches.len());
+    if cuts.len() <= 2 {
+        return matches;
+    }
+    // per block: reference start and end bp, path start and end bp, matched bp
+    let blocks = cuts
+        .windows(2)
+        .map(|w| {
+            let (first, last) = (matches[w[0]], matches[w[1] - 1]);
+            let matched: u64 = matches[w[0]..w[1]]
+                .iter()
+                .map(|&(r, _)| reference_offsets[r + 1] - reference_offsets[r])
+                .sum();
+            (
+                reference_offsets[first.0],
+                reference_offsets[last.0 + 1],
+                path_offsets[first.1],
+                path_offsets[last.1 + 1],
+                matched as f64,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut best = blocks.iter().map(|b| b.4).collect::<Vec<_>>();
+    let mut prev = vec![None; blocks.len()];
+    for k in 0..blocks.len() {
+        for l in 0..k {
+            let skip_difference = (blocks[k].0 - blocks[l].1).abs_diff(blocks[k].2 - blocks[l].3);
+            let score = best[l] + blocks[k].4
+                - BLOCK_JOIN_OPEN_BP
+                - BLOCK_JOIN_COST_PER_BP * skip_difference as f64;
+            if score > best[k] {
+                best[k] = score;
+                prev[k] = Some(l);
+            }
+        }
+    }
+    let mut keep = vec![false; blocks.len()];
+    let mut cursor = (0..blocks.len()).max_by(|&a, &b| best[a].total_cmp(&best[b]));
+    while let Some(k) = cursor {
+        keep[k] = true;
+        cursor = prev[k];
+    }
+    (0..blocks.len())
+        .filter(|&k| keep[k])
+        .flat_map(|k| matches[cuts[k]..cuts[k + 1]].iter().copied())
+        .collect()
 }
 
 #[cfg(test)]
