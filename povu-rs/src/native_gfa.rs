@@ -740,7 +740,7 @@ impl NativeGfa {
         Ok(candidates)
     }
 
-    /// Cumulative bp offsets of `steps`: entry i is where step i starts, the last entry the total length.
+    /// Start offset (bp) of each step, plus the total length.
     fn step_offsets(&self, steps: &[Step]) -> Result<Vec<u64>> {
         let mut offsets = Vec::with_capacity(steps.len() + 1);
         let mut next = 0_u64;
@@ -755,8 +755,7 @@ impl NativeGfa {
         Ok(offsets)
     }
 
-    /// The collinear matches of `path` to the reference, without the blocks whose placement costs more than they
-    /// match (see `placed_blocks`).
+    /// Collinear matches of `path` to the reference, filtered by `placed_blocks`.
     fn placed_matches(
         &self,
         reference_index: &HashMap<Step, Vec<usize>>,
@@ -1115,19 +1114,13 @@ fn collinear_matches(
     matches
 }
 
-/// Consecutive matches whose reference and path skips differ by more than this many bp start a new block.
+/// Skip difference (bp) between consecutive matches that starts a new block.
 const BLOCK_SPLIT_BP: u64 = 1_000;
-/// Cost of joining two blocks: a fixed part plus a part per bp of the difference between the reference and path skips.
+/// Cost of joining two blocks: open + per bp of skip difference.
 const BLOCK_JOIN_OPEN_BP: f64 = 100.0;
 const BLOCK_JOIN_COST_PER_BP: f64 = 0.05;
 
-/// The longest collinear matching counts every match the same, wherever it lies, so a few path steps on nodes the
-/// reference also passes far away (a repeat copy, a path that ends inside a repeat) can be matched there, and the gap
-/// before them becomes a site over hundreds of kb of reference that crosses, and so is merged with, every site in it.
-/// Here the matches are cut into blocks where the reference and path skips between consecutive matches differ by more
-/// than `BLOCK_SPLIT_BP`, and only the blocks of the chain with the best score are kept: matched bp of its blocks minus,
-/// for each join, `BLOCK_JOIN_OPEN_BP` plus `BLOCK_JOIN_COST_PER_BP` per bp of skip difference. A block is kept when
-/// it matches more sequence than the deletion it would imply costs, so real large events between long blocks stay.
+/// Keeps the chain of match blocks with the best matched bp minus join costs, dropping far-placed repeat hits.
 fn placed_blocks(
     matches: Vec<(usize, usize)>,
     reference_offsets: &[u64],
