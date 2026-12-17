@@ -362,3 +362,26 @@ fn native_gfa_to_vcf_merges_crossing_sites() {
         ]
     );
 }
+
+#[test]
+fn native_gfa_to_vcf_skips_far_placed_path_ends() {
+    // H skips the 5,000-bp node 2 and ends on node 3: a 1,000-bp node 3 places that end (a 5-kb site), a 10-bp one
+    // does not (it would imply a 5-kb deletion for 10 matched bp), so no site is written
+    let gfa = |end_bp: usize| {
+        format!(
+            "S\t1\t{}\nS\t2\t{}\nS\t3\t{}\nS\t4\tT\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\n\
+             L\t4\t+\t3\t+\t0M\nP\tR#1#chr1\t1+,2+,3+\t*\nP\tH#1#chr1\t1+,4+,3+\t*\n",
+            "A".repeat(1000),
+            "C".repeat(5000),
+            "G".repeat(end_bp)
+        )
+    };
+    let ids = |bp| {
+        native_record_lines_from_text(&gfa(bp), "R")
+            .iter()
+            .map(|line| line.split('\t').nth(2).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(1000), vec![">1>3"]);
+    assert!(ids(10).is_empty());
+}
