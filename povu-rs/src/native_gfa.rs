@@ -101,6 +101,8 @@ pub struct NativeGfa {
     pub paths: Vec<PathRecord>,
     /// Index of each segment in `segments`, by name.
     segment_index: HashMap<String, usize>,
+    /// Treat an all-N path stretch between two matches as missing data, not a deletion.
+    n_gaps_as_missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,6 +370,7 @@ impl NativeGfa {
             links,
             paths,
             segment_index,
+            n_gaps_as_missing: false,
         };
         graph.validate()?;
         Ok(graph)
@@ -429,6 +432,11 @@ impl NativeGfa {
             links.insert((link.target.reverse(), link.source.reverse()));
         }
         links
+    }
+
+    pub fn with_n_gaps_as_missing(mut self, enabled: bool) -> Self {
+        self.n_gaps_as_missing = enabled;
+        self
     }
 
     pub fn to_vcf_document(&self, reference_names: &[String]) -> Result<VcfDocument> {
@@ -546,10 +554,21 @@ impl NativeGfa {
             .paths
             .par_iter()
             .map(|path| {
-                Ok(self
-                    .placed_matches(&reference_index, &reference_offsets, path)?
-                    .into_iter()
-                    .collect::<HashMap<usize, usize>>())
+                let matches = self.placed_matches(&reference_index, &reference_offsets, path)?;
+                let mut gaps = Vec::new();
+                for window in matches.windows(2) {
+                    let ((ref_start, path_start), (ref_end, path_end)) = (window[0], window[1]);
+                    if ref_end > ref_start
+                        && path_end > path_start
+                        && self.is_n_gap(
+                            &reference.steps[ref_start + 1..ref_end],
+                            &path.steps[path_start + 1..path_end],
+                        )?
+                    {
+                        gaps.push((path_start, path_end));
+                    }
+                }
+                Ok((matches.into_iter().collect::<HashMap<usize, usize>>(), gaps))
             })
             .collect::<Result<Vec<_>>>()?;
 
@@ -573,9 +592,11 @@ impl NativeGfa {
                 let mut alleles = Vec::new();
                 for path_idx in &sample_paths[sample] {
                     let path = &self.paths[*path_idx];
-                    let pair = &matched[*path_idx];
+                    let (pair, gaps) = &matched[*path_idx];
                     let allele = match (pair.get(&site.start_idx), pair.get(&site.end_idx)) {
-                        (Some(&from), Some(&to)) if from < to => {
+                        (Some(&from), Some(&to))
+                            if from < to && !gaps.iter().any(|&(s, e)| from <= s && e <= to) =>
+                        {
                             Some(path.steps[from + 1..to].to_vec())
                         }
                         _ => None,
@@ -717,7 +738,7 @@ impl NativeGfa {
                     }
                     let ref_internal = &reference.steps[ref_start + 1..ref_end];
                     let alt_internal = &path.steps[path_start + 1..path_end];
-                    if ref_internal == alt_internal {
+                    if ref_internal == alt_internal || self.is_n_gap(ref_internal, alt_internal)? {
                         continue;
                     }
                     path_candidates.push(SiteDraft {
@@ -738,6 +759,25 @@ impl NativeGfa {
             }
         }
         Ok(candidates)
+    }
+
+    fn is_n_gap(&self, reference_internal: &[Step], path_internal: &[Step]) -> Result<bool> {
+        if !self.n_gaps_as_missing
+            || path_internal.is_empty()
+            || path_internal == reference_internal
+        {
+            return Ok(false);
+        }
+        for step in path_internal {
+            if !self
+                .step_sequence(step)?
+                .bytes()
+                .all(|b| b == b'N' || b == b'n')
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Start offset (bp) of each step, plus the total length.
