@@ -1048,7 +1048,7 @@ impl NativeGfa {
         alt_internal: &[Step],
         count: u64,
     ) -> Result<AlternateAllele> {
-        let anchor = self.step_sequence(start)?;
+        let anchor = self.anchor_base(start)?;
         let alt_traversal;
         let construction = if ref_internal.is_empty() {
             let inserted = self.steps_sequence(alt_internal)?;
@@ -1074,15 +1074,21 @@ impl NativeGfa {
         variant_type: VariantType,
     ) -> Result<String> {
         match variant_type {
-            VariantType::Ins => self.step_sequence(start),
+            VariantType::Ins => self.anchor_base(start),
             VariantType::Del => Ok(format!(
                 "{}{}",
-                self.step_sequence(start)?,
+                self.anchor_base(start)?,
                 self.steps_sequence(ref_internal)?
             )),
             VariantType::Sub => self.steps_sequence(ref_internal),
             VariantType::Subr => unreachable!("SUBR is handled by hairpin extraction"),
         }
+    }
+
+    /// Last base of the start step: the INS/DEL anchor (as vg deconstruct and povu C++).
+    fn anchor_base(&self, start: &Step) -> Result<String> {
+        let sequence = self.step_sequence(start)?;
+        Ok(sequence[sequence.len() - 1..].to_string())
     }
 
     fn step_sequence(&self, step: &Step) -> Result<String> {
@@ -1439,7 +1445,7 @@ fn site_position(
     variant_type: VariantType,
 ) -> u64 {
     match variant_type {
-        VariantType::Ins | VariantType::Del => reference_positions[start_idx],
+        VariantType::Ins | VariantType::Del => reference_positions[start_idx + 1] - 1,
         VariantType::Sub => {
             if ref_internal.is_empty() {
                 reference_positions[start_idx]
