@@ -401,3 +401,15 @@ fn native_gfa_to_vcf_n_gaps_as_missing() {
     assert_eq!(records(false), 1);
     assert_eq!(records(true), 0);
 }
+
+#[test]
+fn native_gfa_to_vcf_anchors_indels_on_last_base() {
+    // H deletes node 2 after the 3-bp node 1: anchor C at POS 3, as vg deconstruct
+    let gfa =
+        "S\t1\tAAC\nS\t2\tG\nS\t3\tT\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t3\t+\t0M\n\
+               P\tR#1#chr1\t1+,2+,3+\t*\nP\tH#1#chr1\t1+,3+\t*\n";
+    assert_eq!(
+        native_record_lines_from_text(gfa, "R"),
+        vec!["R#1#chr1\t3\t>1>3\tCG\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>2,>1;VARTYPE=DEL;TANGLED=F;ES=>1>3;LV=0\tGT\t0\t1"]
+    );
+}
