@@ -136,30 +136,21 @@ W\tHG3\t1\tchr1\t0\t3\t>0>3
 
 #[test]
 fn native_gfa_to_vcf_suffixes_repeated_bubble_ids() {
-    // HG1 passes the bubble >0>3 twice (a tandem copy): one record per pass, IDs >0>3 and >0>3_2, each
-    // genotyped from its own pass (HG2 differs at the first pass only, HG3 at the second only)
-    let gfa = "\
-H\tVN:Z:1.1
-S\t0\tA
-S\t1\tC
-S\t2\tG
-S\t3\tT
-S\t4\tA
-L\t0\t+\t1\t+\t0M
-L\t1\t+\t3\t+\t0M
-L\t0\t+\t2\t+\t0M
-L\t2\t+\t3\t+\t0M
-L\t3\t+\t4\t+\t0M
-L\t4\t+\t0\t+\t0M
-W\tHG1\t1\tchr1\t0\t7\t>0>1>3>4>0>1>3
-W\tHG2\t1\tchr1\t0\t7\t>0>2>3>4>0>1>3
-W\tHG3\t1\tchr1\t0\t7\t>0>1>3>4>0>2>3
-";
+    // HG1 passes the bubble >0>3 twice, 10 kb apart: one record per pass, IDs >0>3 and >0>3_2, each walk
+    // assigned to the pass with the closest context (HG2 differs at the first pass only, HG3 at the second only)
+    let gfa = format!(
+        "H\tVN:Z:1.1\nS\t0\tA\nS\t1\tC\nS\t2\tG\nS\t3\tT\nS\t4\t{}\nS\t5\tG\nS\t6\tC\n\
+         L\t5\t+\t0\t+\t0M\nL\t0\t+\t1\t+\t0M\nL\t1\t+\t3\t+\t0M\nL\t0\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\n\
+         L\t3\t+\t4\t+\t0M\nL\t4\t+\t0\t+\t0M\nL\t3\t+\t6\t+\t0M\n\
+         W\tHG1\t1\tchr1\t0\t7\t>5>0>1>3>4>0>1>3>6\nW\tHG2\t1\tchr1\t0\t7\t>5>0>2>3>4>0>1>3>6\n\
+         W\tHG3\t1\tchr1\t0\t7\t>5>0>1>3>4>0>2>3>6\n",
+        "A".repeat(10_000)
+    );
     assert_eq!(
-        native_record_lines_from_text(gfa, "HG1"),
-        vec![
-            "HG1#1#chr1:0-7\t2\t>0>3\tC\tG\t60\tPASS\tAC=1;AF=0.3333333333333333;AN=3;NS=3;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=0\tGT\t0\t1\t0",
-            "HG1#1#chr1:0-7\t6\t>0>3_2\tC\tG\t60\tPASS\tAC=1;AF=0.3333333333333333;AN=3;NS=3;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=0\tGT\t0\t0\t1"
+        native_record_lines_from_text(&gfa, "HG1")[1..],
+        [
+            "HG1#1#chr1:0-7\t3\t>0>3\tC\tG\t60\tPASS\tAC=1;AF=0.3333333333333333;AN=3;NS=3;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=1;PS=>5>6\tGT\t0\t1\t0",
+            "HG1#1#chr1:0-7\t10006\t>0>3_2\tC\tG\t60\tPASS\tAC=1;AF=0.3333333333333333;AN=3;NS=3;AT=>1,>2;VARTYPE=SUB;TANGLED=F;ES=>0>3;LV=1;PS=>5>6\tGT\t0\t0\t1"
         ]
     );
 }
@@ -362,8 +353,8 @@ fn native_gfa_to_vcf_merges_crossing_sites() {
 }
 
 #[test]
-fn native_gfa_to_vcf_skips_far_placed_path_ends() {
-    // a 10-bp path end after a 5-kb skip is not placed, a 1-kb one is
+fn native_gfa_to_vcf_walks_far_placed_path_ends() {
+    // a path end after a 5-kb deletion is genotyped from its walk, however short
     let gfa = |end_bp: usize| {
         format!(
             "S\t1\t{}\nS\t2\t{}\nS\t3\t{}\nS\t4\tT\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\n\
@@ -380,7 +371,7 @@ fn native_gfa_to_vcf_skips_far_placed_path_ends() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(1000), vec![">1>3"]);
-    assert!(ids(10).is_empty());
+    assert_eq!(ids(10), vec![">1>3"]);
 }
 
 #[test]
