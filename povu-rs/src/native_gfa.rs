@@ -572,19 +572,10 @@ impl NativeGfa {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        // Every site is written, enclosing ones too (as vg deconstruct -a does), so a sample that goes
-        // around a site through a larger bubble has its allele in the larger one. A site encloses
-        // another that it spans, a shared boundary node included: such a pair is parent and child,
-        // and a sample's event is not written in two unrelated records.
-        let sites = candidates.values().collect::<Vec<_>>();
-        let nesting = site_nesting(&sites);
-        for (site, (level, parent)) in sites.iter().zip(nesting) {
+        // Every site with an ALT is written, enclosing ones too; levels count written sites only (as vg deconstruct -a)
+        let mut written = Vec::new();
+        for site in candidates.values() {
             let ref_internal = reference.steps[site.start_idx + 1..site.end_idx].to_vec();
-            let start = &reference.steps[site.start_idx];
-            let end = &reference.steps[site.end_idx];
-            let boundary_id = format!("{}{}", start.token(), end.token());
-            let parent_id = parent.map(|p| parent_boundary_id(sites[p], reference));
-
             let mut alt_steps = BTreeMap::<Vec<Step>, (usize, u64)>::new();
             let mut sample_alleles = BTreeMap::<String, Vec<GenotypeAllele>>::new();
 
@@ -615,9 +606,20 @@ impl NativeGfa {
                 sample_alleles.insert(sample.clone(), alleles);
             }
 
-            if alt_steps.is_empty() {
-                continue;
+            if !alt_steps.is_empty() {
+                written.push((site, ref_internal, alt_steps, sample_alleles));
             }
+        }
+
+        let sites = written.iter().map(|w| w.0).collect::<Vec<_>>();
+        let nesting = site_nesting(&sites);
+        for ((site, ref_internal, alt_steps, mut sample_alleles), (level, parent)) in
+            written.into_iter().zip(nesting)
+        {
+            let start = &reference.steps[site.start_idx];
+            let end = &reference.steps[site.end_idx];
+            let boundary_id = format!("{}{}", start.token(), end.token());
+            let parent_id = parent.map(|p| parent_boundary_id(sites[p], reference));
 
             let mut alt_entries: Vec<_> = alt_steps.iter().collect();
             alt_entries.sort_by_key(|(_steps, (index, _count))| *index);
@@ -718,47 +720,129 @@ impl NativeGfa {
         Ok(calls)
     }
 
+    /// Sites from the graph: consecutive reference steps whose segments are cycle equivalent.
     fn candidate_sites(&self, reference_idx: usize) -> Result<BTreeMap<SiteKey, SiteDraft>> {
         let reference = &self.paths[reference_idx];
-        let reference_index = reference_step_index(&reference.steps);
-        let reference_offsets = self.step_offsets(&reference.steps)?;
-        let per_path = self
-            .paths
-            .par_iter()
-            .enumerate()
-            .filter(|(path_idx, _)| *path_idx != reference_idx)
-            .map(|(_, path)| {
-                let matches = self.placed_matches(&reference_index, &reference_offsets, path)?;
-                let mut path_candidates = Vec::new();
-                for window in matches.windows(2) {
-                    let (ref_start, path_start) = window[0];
-                    let (ref_end, path_end) = window[1];
-                    if ref_end <= ref_start || path_end <= path_start {
-                        continue;
-                    }
-                    let ref_internal = &reference.steps[ref_start + 1..ref_end];
-                    let alt_internal = &path.steps[path_start + 1..path_end];
-                    if ref_internal == alt_internal || self.is_n_gap(ref_internal, alt_internal)? {
-                        continue;
-                    }
-                    path_candidates.push(SiteDraft {
-                        start_idx: ref_start,
-                        end_idx: ref_end,
-                    });
-                }
-                Ok(path_candidates)
-            })
-            .collect::<Result<Vec<_>>>()?;
-
+        let segments = reference
+            .steps
+            .iter()
+            .map(|step| self.segment_index[&step.segment])
+            .collect::<Vec<_>>();
+        let (classes, degree) = self.segment_classes(reference);
+        let mut first = HashMap::<usize, usize>::new();
+        for (idx, &segment) in segments.iter().enumerate() {
+            first.entry(segment).or_insert(idx);
+        }
+        let mut last = HashMap::<u128, usize>::new();
         let mut candidates = BTreeMap::<SiteKey, SiteDraft>::new();
-        for path_candidates in per_path {
-            for site in path_candidates {
-                candidates
-                    .entry((site.start_idx, site.end_idx))
-                    .or_insert(site);
+        for (end_idx, &segment) in segments.iter().enumerate() {
+            if classes[segment] == 0 {
+                continue;
+            }
+            if let Some(start_idx) = last.insert(classes[segment], end_idx) {
+                // skip pairs that wrap back around a repeat; adjacent steps need another link between them
+                if first[&segments[start_idx]] >= first[&segment] {
+                    continue;
+                }
+                let (exit, entry) = (
+                    exit_side(segments[start_idx], reference.steps[start_idx].strand),
+                    entry_side(segment, reference.steps[end_idx].strand),
+                );
+                if end_idx > start_idx + 1 || degree[exit] > 1 || degree[entry] > 1 {
+                    candidates.insert((start_idx, end_idx), SiteDraft { start_idx, end_idx });
+                }
             }
         }
         Ok(candidates)
+    }
+
+    /// Per segment, a hash of its bracket set (BRIDGE: none, 0: not reached from the reference); and links per side.
+    fn segment_classes(&self, reference: &PathRecord) -> (Vec<u128>, Vec<u32>) {
+        let sides = 2 * self.segments.len();
+        // edges: one per segment, then the distinct links
+        let mut edges = (0..self.segments.len())
+            .map(|segment| (2 * segment, 2 * segment + 1))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        for link in &self.links {
+            let a = exit_side(self.segment_index[&link.source.segment], link.source.strand);
+            let b = entry_side(self.segment_index[&link.target.segment], link.target.strand);
+            if a != b && seen.insert((a.min(b), a.max(b))) {
+                edges.push((a, b));
+            }
+        }
+        let mut degree = vec![0u32; sides];
+        for &(a, b) in &edges[self.segments.len()..] {
+            degree[a] += 1;
+            degree[b] += 1;
+        }
+        let first = &reference.steps[0];
+        let root = entry_side(self.segment_index[&first.segment], first.strand);
+
+        let mut offsets = vec![0usize; sides + 1];
+        for &(a, b) in &edges {
+            offsets[a + 1] += 1;
+            offsets[b + 1] += 1;
+        }
+        for v in 0..sides {
+            offsets[v + 1] += offsets[v];
+        }
+        let mut fill = offsets.clone();
+        let mut adjacent = vec![0u32; offsets[sides]];
+        for (e, &(a, b)) in edges.iter().enumerate() {
+            adjacent[fill[a]] = e as u32;
+            fill[a] += 1;
+            adjacent[fill[b]] = e as u32;
+            fill[b] += 1;
+        }
+
+        // iterative DFS: 0 unvisited, 1 on the stack, 2 done
+        let mut state = vec![0u8; sides];
+        let mut parent_edge = vec![u32::MAX; sides];
+        let mut subtree = vec![0u128; sides];
+        let mut label = vec![0u128; edges.len()];
+        let mut stack = vec![(root, offsets[root])];
+        state[root] = 1;
+        while let Some(&mut (v, ref mut next)) = stack.last_mut() {
+            if *next == offsets[v + 1] {
+                stack.pop();
+                state[v] = 2;
+                if parent_edge[v] != u32::MAX {
+                    let e = parent_edge[v] as usize;
+                    label[e] = subtree[v];
+                    let u = edges[e].0 + edges[e].1 - v;
+                    subtree[u] ^= subtree[v];
+                }
+                continue;
+            }
+            let e = adjacent[*next] as usize;
+            *next += 1;
+            let w = edges[e].0 + edges[e].1 - v;
+            if e as u32 == parent_edge[v] || w == v {
+                continue;
+            }
+            match state[w] {
+                0 => {
+                    state[w] = 1;
+                    parent_edge[w] = e as u32;
+                    stack.push((w, offsets[w]));
+                }
+                // back edge to an ancestor: a bracket of every tree edge between them
+                1 => {
+                    label[e] = bracket_label(e as u64);
+                    subtree[v] ^= label[e];
+                    subtree[w] ^= label[e];
+                }
+                _ => {}
+            }
+        }
+        label.truncate(self.segments.len());
+        for (segment, class) in label.iter_mut().enumerate() {
+            if *class == 0 && state[2 * segment] != 0 {
+                *class = BRIDGE;
+            }
+        }
+        (label, degree)
     }
 
     fn is_n_gap(&self, reference_internal: &[Step], path_internal: &[Step]) -> Result<bool> {
@@ -1099,6 +1183,28 @@ fn reference_step_index(reference: &[Step]) -> HashMap<Step, Vec<usize>> {
         index.entry(step.clone()).or_default().push(idx);
     }
     index
+}
+
+/// Class of the segments in no cycle: bridges on the reference are the top-level chain.
+const BRIDGE: u128 = u128::MAX;
+
+fn entry_side(segment: usize, strand: Strand) -> usize {
+    2 * segment + (strand == Strand::Reverse) as usize
+}
+
+fn exit_side(segment: usize, strand: Strand) -> usize {
+    2 * segment + (strand == Strand::Forward) as usize
+}
+
+/// Deterministic 128-bit pseudo-random label (splitmix64) of a back edge.
+fn bracket_label(edge: u64) -> u128 {
+    let mix = |x: u64| {
+        let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    ((mix(2 * edge) as u128) << 64) | mix(2 * edge + 1) as u128
 }
 
 #[derive(Clone, Copy)]
