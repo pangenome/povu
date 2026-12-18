@@ -115,6 +115,7 @@ pub struct Info {
     pub tangled: bool,
     pub enclosing_site: Option<String>,
     pub level: Option<u32>,
+    pub parent_site: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,10 +175,17 @@ impl VcfDocument {
     }
 
     pub fn records(&self) -> Result<Vec<Record>> {
+        self.sorted_calls()?
+            .into_iter()
+            .map(|call| Record::from_call(call.clone()))
+            .collect()
+    }
+
+    /// Calls in output order, after checking metadata, samples and unique IDs.
+    fn sorted_calls(&self) -> Result<Vec<&VariantCall>> {
         self.validate_metadata()?;
 
         let mut ids = HashSet::new();
-        let mut records = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             self.validate_call_samples(call)?;
 
@@ -187,16 +195,15 @@ impl VcfDocument {
                     call.id
                 )));
             }
-
-            records.push(Record::from_call(call.clone())?);
         }
 
-        records.sort_by_key(Record::order_key);
-        Ok(records)
+        let mut calls = self.calls.iter().collect::<Vec<_>>();
+        calls.sort_by_key(|call| call.order_key());
+        Ok(calls)
     }
 
     pub fn to_vcf_string(&self) -> Result<String> {
-        let records = self.records()?;
+        let calls = self.sorted_calls()?;
         let mut out = String::new();
 
         push_line(&mut out, "##fileformat=VCFv4.2");
@@ -248,6 +255,10 @@ impl VcfDocument {
         );
         push_line(
             &mut out,
+            "##INFO=<ID=PS,Number=1,Type=String,Description=\"ID of the nearest enclosing flubble site\">",
+        );
+        push_line(
+            &mut out,
             "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
         );
 
@@ -265,8 +276,8 @@ impl VcfDocument {
         header.extend(self.samples.iter().cloned());
         push_line(&mut out, &join_tab(header));
 
-        for record in &records {
-            push_line(&mut out, &record.to_vcf_line());
+        for call in calls {
+            push_line(&mut out, &Record::from_call(call.clone())?.to_vcf_line());
         }
 
         Ok(out)
@@ -420,6 +431,13 @@ impl VariantSource {
     fn enclosing_site(&self) -> Option<&str> {
         match self {
             VariantSource::Flubble { site_id, .. } => Some(site_id.as_str()),
+            VariantSource::Hairpin { .. } => None,
+        }
+    }
+
+    fn parent_site(&self) -> Option<&str> {
+        match self {
+            VariantSource::Flubble { parent_id, .. } => parent_id.as_deref(),
             VariantSource::Hairpin { .. } => None,
         }
     }
@@ -755,6 +773,7 @@ impl Record {
             tangled: call.tangled,
             enclosing_site: call.source.enclosing_site().map(str::to_string),
             level: call.source.level(),
+            parent_site: call.source.parent_site().map(str::to_string),
         };
 
         Ok(Self {
@@ -828,6 +847,9 @@ impl Info {
         }
         if let Some(level) = self.level {
             fields.push(format!("LV={}", level));
+        }
+        if let Some(parent) = &self.parent_site {
+            fields.push(format!("PS={}", parent));
         }
 
         fields.join(";")

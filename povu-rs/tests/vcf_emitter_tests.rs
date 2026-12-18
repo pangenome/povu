@@ -216,7 +216,7 @@ fn nested_deletion_fixture_record_matches_spec() {
     assert_eq!(
         record_lines(&text),
         vec![
-            "HG1#1#chr1\t2\t>1>4\tCT\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1\tGT\t0\t1\t."
+            "HG1#1#chr1\t2\t>1>4\tCT\tC\t60\tPASS\tAC=1;AF=0.5;AN=2;NS=2;AT=>1>3,>1;VARTYPE=DEL;TANGLED=F;ES=>1>4;LV=1;PS=>0>5\tGT\t0\t1\t."
         ]
     );
 }
