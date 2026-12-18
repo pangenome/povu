@@ -175,10 +175,17 @@ impl VcfDocument {
     }
 
     pub fn records(&self) -> Result<Vec<Record>> {
+        self.sorted_calls()?
+            .into_iter()
+            .map(|call| Record::from_call(call.clone()))
+            .collect()
+    }
+
+    /// Calls in output order, after checking metadata, samples and unique IDs.
+    fn sorted_calls(&self) -> Result<Vec<&VariantCall>> {
         self.validate_metadata()?;
 
         let mut ids = HashSet::new();
-        let mut records = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             self.validate_call_samples(call)?;
 
@@ -188,16 +195,15 @@ impl VcfDocument {
                     call.id
                 )));
             }
-
-            records.push(Record::from_call(call.clone())?);
         }
 
-        records.sort_by_key(Record::order_key);
-        Ok(records)
+        let mut calls = self.calls.iter().collect::<Vec<_>>();
+        calls.sort_by_key(|call| call.order_key());
+        Ok(calls)
     }
 
     pub fn to_vcf_string(&self) -> Result<String> {
-        let records = self.records()?;
+        let calls = self.sorted_calls()?;
         let mut out = String::new();
 
         push_line(&mut out, "##fileformat=VCFv4.2");
@@ -270,8 +276,8 @@ impl VcfDocument {
         header.extend(self.samples.iter().cloned());
         push_line(&mut out, &join_tab(header));
 
-        for record in &records {
-            push_line(&mut out, &record.to_vcf_line());
+        for call in calls {
+            push_line(&mut out, &Record::from_call(call.clone())?.to_vcf_line());
         }
 
         Ok(out)

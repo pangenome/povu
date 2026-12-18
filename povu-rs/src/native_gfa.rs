@@ -704,7 +704,7 @@ impl NativeGfa {
                 }
 
                 let mut alt_steps = BTreeMap::<Vec<Step>, (usize, u64)>::new();
-                let mut sample_alleles = BTreeMap::<String, Vec<GenotypeAllele>>::new();
+                let mut sample_alleles = Vec::with_capacity(samples.len());
                 for sample in samples {
                     let mut alleles = Vec::new();
                     for path_idx in &sample_paths[sample] {
@@ -727,21 +727,18 @@ impl NativeGfa {
                             }
                         }
                     }
-                    sample_alleles.insert(sample.clone(), alleles);
+                    sample_alleles.push(alleles);
                 }
-                (site, ref_internal, alt_steps, sample_alleles)
+                (!alt_steps.is_empty()).then_some((site, ref_internal, alt_steps, sample_alleles))
             })
             .collect::<Vec<_>>();
 
         // Every site with an ALT is written, enclosing ones too; levels count written sites only (as vg deconstruct -a)
-        let written = genotyped
-            .into_iter()
-            .filter(|w| !w.2.is_empty())
-            .collect::<Vec<_>>();
+        let written = genotyped.into_iter().flatten().collect::<Vec<_>>();
 
         let sites = written.iter().map(|w| w.0).collect::<Vec<_>>();
         let nesting = site_nesting(&sites);
-        for ((site, ref_internal, alt_steps, mut sample_alleles), (level, parent)) in
+        for ((site, ref_internal, alt_steps, sample_alleles), (level, parent)) in
             written.into_iter().zip(nesting)
         {
             let start = &reference.steps[site.start_idx];
@@ -790,14 +787,8 @@ impl NativeGfa {
             };
             let genotypes = samples
                 .iter()
-                .map(|sample| {
-                    GenotypeColumn::new(
-                        sample.clone(),
-                        sample_alleles
-                            .remove(sample)
-                            .expect("genotype alleles were populated for each sample"),
-                    )
-                })
+                .zip(sample_alleles)
+                .map(|(sample, alleles)| GenotypeColumn::new(sample.clone(), alleles))
                 .collect::<Vec<_>>();
             let reference_allele_count = genotypes
                 .iter()
